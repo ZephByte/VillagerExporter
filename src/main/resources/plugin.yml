@@ -1,0 +1,9 @@
+name: VillagerExporter
+version: 1.0
+main: org.zephbyte.villagerExporter.VillagerExporter
+api-version: 1.21
+commands:
+  exportvillager:
+    description: Exports a villager to a 1.20.1 command.
+    usage: /exportvillager
+    permission: villagerexporter.use
