@@ -13,7 +13,9 @@ import org.bukkit.entity.Player
 import org.bukkit.entity.Villager
 import org.bukkit.inventory.ItemStack
 import org.bukkit.inventory.MerchantRecipe
+import org.bukkit.inventory.meta.EnchantmentStorageMeta
 import java.util.Locale
+import java.util.UUID
 
 class VillagerExporterCommand : CommandExecutor {
     override fun onCommand(sender: CommandSender, command: Command, label: String, args: Array<out String>): Boolean {
@@ -57,12 +59,11 @@ class VillagerExporterCommand : CommandExecutor {
         return null
     }
 
-    // Now generates a summon command with absolute coordinates and rotation so the villager
-    // will spawn exactly where the original villager was.
+    // Refactored to handle custom names and persistence, and build NBT more robustly.
     private fun generateSummonCommand(villager: Villager): String {
         val profession = villager.profession.key.key
         val type = villager.villagerType.key.key
-        val level = villager.villagerLevel
+        val level = if (villager.villagerLevel != 1) { villager.villagerLevel} else {2}
 
         val offers = villager.recipes.joinToString(",") { recipe ->
             recipeToNbt(recipe)
@@ -75,7 +76,28 @@ class VillagerExporterCommand : CommandExecutor {
         val yaw = String.format(Locale.US, "%.1f", loc.yaw) + "f"
         val pitch = String.format(Locale.US, "%.1f", loc.pitch) + "f"
 
-        return "/summon villager $x $y $z {VillagerData:{profession:\"minecraft:$profession\",type:\"minecraft:$type\",level:$level},Offers:{Recipes:[$offers]},Rotation:[$yaw,$pitch]}"
+        val nbtParts = mutableListOf<String>()
+        nbtParts.add("VillagerData:{profession:$profession,type:$type,level:$level}")
+
+        if (villager.isPersistent) {
+            nbtParts.add("PersistenceRequired:1b")
+        }
+
+        villager.customName?.let {
+            // JSON-escape the name for the text component
+            val escapedName = it.replace("\\", "\\\\").replace("\"", "\\\"")
+            nbtParts.add("CustomName:'{\"text\":\"$escapedName\"}'")
+        }
+
+        if (offers.isNotEmpty()) {
+            nbtParts.add("Offers:{Recipes:[$offers]}")
+        }
+
+        nbtParts.add("Rotation:[$yaw,$pitch]")
+
+        val nbt = nbtParts.joinToString(",")
+
+        return "/summon villager $x $y $z {$nbt}"
     }
 
     private fun recipeToNbt(recipe: MerchantRecipe): String {
@@ -91,8 +113,37 @@ class VillagerExporterCommand : CommandExecutor {
         return nbt
     }
 
+    // Updated to handle enchantments on books and other items.
     private fun itemStackToNbt(item: ItemStack): String {
-        return "{id:\"minecraft:${item.type.key.key}\",Count:${item.amount}b}"
+        val id = "minecraft:${item.type.key.key}"
+        val count = item.amount
+        var tagNbt = ""
+
+        // Use a safe-call with `let` to handle nullable ItemMeta
+        item.itemMeta?.let { meta ->
+            if (meta.hasEnchants() || (meta is EnchantmentStorageMeta && meta.hasStoredEnchants())) {
+                val enchantments = if (meta is EnchantmentStorageMeta) {
+                    meta.storedEnchants
+                } else {
+                    meta.enchants
+                }
+
+                if (enchantments.isNotEmpty()) {
+                    val enchantmentNbt = enchantments.entries.joinToString(",") { (enchant, level) ->
+                        "{id:\"minecraft:${enchant.key.key}\",lvl:${level}s}"
+                    }
+                    val enchantmentListName = if (meta is EnchantmentStorageMeta) {
+                        "StoredEnchantments"
+                    } else {
+                        "Enchantments"
+                    }
+                    // Note the structure: tag:{<list_name>:[{...}]}
+                    tagNbt = ",tag:{$enchantmentListName:[$enchantmentNbt]}"
+                }
+            }
+        }
+
+        return "{id:\"$id\",Count:${count}b$tagNbt}"
     }
 
     private fun sendCopyableMessage(player: Player, text: String, title: String = "[Click to Copy 1.20 Command]") {
